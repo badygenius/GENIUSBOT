@@ -1,5 +1,5 @@
 module.exports = {
-  ownerNumber: "+255626366331",
+  ownerNumber: "255626366331",
   botName: "GENIUSBOT",
   prefix: ".",
   autoLikeStatus: true,
