@@ -1,78 +1,61 @@
-const { default: makeWASocket, useMultiFileAuthState, fetchLatestBaileysVersion, DisconnectReason } = require('@whiskeysockets/baileys');
-const express = require('express');
-const path = require('path');
-const pino = require('pino');
-const config = require('./config');
+import http from "http";
+http
+  .createServer((req, res) => res.end("Bot iko hai"))
+  .listen(process.env.PORT || 3000);
+import makeWASocket, {
+  useMultiFileAuthState,
+  jidNormalizedUser,
+  DisconnectReason,
+} from "@whiskeysockets/baileys";
 
-const app = express();
-app.use(express.json());
-app.use(express.static(path.join(__dirname, 'public')));
+const NUMBER = "255712345678"; // namba yako, bila +
+const cache = new Map();
 
-let sock = null;
-let isConnected = false;
+async function start() {
+  const { state, saveCreds } = await useMultiFileAuthState("session");
+  const sock = makeWASocket({ auth: state, printQRInTerminal: false });
+  sock.ev.on("creds.update", saveCreds);
 
-// Kuanzisha Bot
-async function startBot() {
-  const { state, saveCreds } = await useMultiFileAuthState('auth_info');
-  const { version } = await fetchLatestBaileysVersion();
+  if (!sock.authState.creds.registered) {
+    setTimeout(async () => {
+      console.log("PAIRING CODE:", await sock.requestPairingCode(NUMBER));
+    }, 3000);
+  }
 
-  sock = makeWASocket({
-    version,
-    auth: state,
-    printQRInTerminal: false,
-    logger: pino({ level: 'silent' }),
-    browser: ['Genius Graphic', 'Chrome', '1.0.0'],
+  sock.ev.on("connection.update", ({ connection, lastDisconnect }) => {
+    if (connection === "open") console.log("✅ Bot imeunganishwa");
+    if (connection === "close") {
+      const code = lastDisconnect?.error?.output?.statusCode;
+      if (code !== DisconnectReason.loggedOut) start();
+      else console.log("Umetoka. Futa folda ya session ulink upya.");
+    }
   });
 
-  sock.ev.on('creds.update', saveCreds);
-
-  sock.ev.on('connection.update', (update) => {
-    const { connection, lastDisconnect } = update;
-    if (connection === 'close') {
-      isConnected = false;
-      const shouldReconnect = lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
-      console.log('Connection closed, reconnecting...', shouldReconnect);
-      if (shouldReconnect) startBot();
-    } else if (connection === 'open') {
-      isConnected = true;
-      console.log('✅ Genius Graphic Bot Connected!');
+  sock.ev.on("messages.upsert", async ({ messages }) => {
+    const me = jidNormalizedUser(sock.user.id);
+    for (const m of messages) {
+      // AUTO VIEW + LIKE STATUS
+      if (m.key.remoteJid === "status@broadcast" && !m.key.fromMe) {
+        await sock.readMessages([m.key]);
+        await sock.sendMessage(
+          "status@broadcast",
+          { react: { text: "🩵", key: m.key } },
+          { statusJidList: [m.key.participant, me] }
+        );
+        continue;
+      }
+      // ANTI-DELETE
+      const proto = m.message?.protocolMessage;
+      if (proto?.type === 0) {
+        const old = cache.get(proto.key.id);
+        if (old) {
+          await sock.sendMessage(me, { text: "🗑 Ujumbe umefutwa:" });
+          await sock.sendMessage(me, { forward: old });
+        }
+      } else if (m.message) {
+        cache.set(m.key.id, m);
+      }
     }
   });
 }
-
-startBot();
-
-// Ukurasa wa mbele - Genius Graphic Design
-app.get('/', (req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'index.html'));
-});
-
-// API ya Pair Code - hii ndio inaitwa na website
-app.get('/code', async (req, res) => {
-  try {
-    let number = req.query.number;
-    if (!number) return res.json({ error: 'Weka namba!' });
-    number = number.replace(/[^0-9]/g, '');
-
-    if (!sock) {
-      await startBot();
-      return res.json({ error: 'Bot inawaka, jaribu tena baada ya sekunde 10' });
-    }
-
-    let code = await sock.requestPairingCode(number);
-    res.json({ code: code });
-  } catch (e) {
-    console.log(e);
-    res.json({ error: 'Imeshindwa, jaribu tena' });
-  }
-});
-
-// Ili kuendana na ya zamani
-app.get('/pair', async (req, res) => {
-  res.redirect('/?number=' + (req.query.number || ''));
-});
-
-const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => {
-  console.log(`Genius Graphic running on port ${PORT}`);
-});
+start();
